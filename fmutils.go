@@ -12,6 +12,7 @@ import (
 //
 // This is a handy wrapper for NestedMask.Filter method.
 // If the same paths are used to process multiple proto messages use NestedMask.Filter method directly.
+// See NestedMask.Filter for when it panics.
 func Filter(msg proto.Message, paths []string) {
 	NestedMaskFromPaths(paths).Filter(msg)
 }
@@ -20,6 +21,7 @@ func Filter(msg proto.Message, paths []string) {
 //
 // This is a handy wrapper for NestedMask.Prune method.
 // If the same paths are used to process multiple proto messages use NestedMask.Filter method directly.
+// See NestedMask.Prune for when it panics.
 func Prune(msg proto.Message, paths []string) {
 	NestedMaskFromPaths(paths).Prune(msg)
 }
@@ -84,7 +86,11 @@ func NestedMaskFromPaths(paths []string) NestedMask {
 // Filter keeps the msg fields that are listed in the paths and clears all the rest.
 //
 // If the mask is empty then all the fields are kept.
-// Paths are assumed to be valid and normalized otherwise the function may panic.
+// Paths are assumed to be normalized. Filter panics when a path continues below
+// a set field that is not a message, a list of messages, or a map with message
+// values, such as "user.user_id.x", or "tags.key.x" for a map<string, string>
+// field; Validate reports such paths as errors. Fields of proto2 groups are not
+// supported: a path below a group panics like one below a scalar.
 // See google.golang.org/protobuf/types/known/fieldmaskpb for details.
 func (mask NestedMask) Filter(msg proto.Message) {
 	if len(mask) == 0 {
@@ -102,22 +108,28 @@ func (mask NestedMask) Filter(msg proto.Message) {
 			if fd.IsMap() {
 				xmap := rft.Get(fd).Map()
 				xmap.Range(func(mk protoreflect.MapKey, mv protoreflect.Value) bool {
-					if mi, ok := m[mk.String()]; ok {
-						if i, ok := mv.Interface().(protoreflect.Message); ok && len(mi) > 0 {
-							mi.Filter(i.Interface())
-						}
-					} else {
+					mi, ok := m[mk.String()]
+					if !ok {
 						xmap.Clear(mk)
+						return true
+					}
+					if len(mi) > 0 {
+						if fd.MapValue().Kind() != protoreflect.MessageKind {
+							panicFor(fd.MapValue())
+						}
+						mi.Filter(mv.Message().Interface())
 					}
 
 					return true
 				})
+			} else if fd.Kind() != protoreflect.MessageKind {
+				panicFor(fd)
 			} else if fd.IsList() {
 				list := rft.Get(fd).List()
 				for i := 0; i < list.Len(); i++ {
 					m.Filter(list.Get(i).Message().Interface())
 				}
-			} else if fd.Kind() == protoreflect.MessageKind {
+			} else {
 				m.Filter(rft.Get(fd).Message().Interface())
 			}
 		} else {
@@ -131,7 +143,11 @@ func (mask NestedMask) Filter(msg proto.Message) {
 //
 // All other fields are kept untouched. If the mask is empty no fields are cleared.
 // This operation is the opposite of NestedMask.Filter.
-// Paths are assumed to be valid and normalized otherwise the function may panic.
+// Paths are assumed to be normalized. Prune panics when a path continues below
+// a set field that is not a message, a list of messages, or a map with message
+// values, such as "user.user_id.x", or "tags.key.x" for a map<string, string>
+// field; Validate reports such paths as errors. Fields of proto2 groups are not
+// supported: a path below a group panics like one below a scalar.
 // See google.golang.org/protobuf/types/known/fieldmaskpb for details.
 func (mask NestedMask) Prune(msg proto.Message) {
 	if len(mask) == 0 {
@@ -150,27 +166,40 @@ func (mask NestedMask) Prune(msg proto.Message) {
 			if fd.IsMap() {
 				xmap := rft.Get(fd).Map()
 				xmap.Range(func(mk protoreflect.MapKey, mv protoreflect.Value) bool {
-					if mi, ok := m[mk.String()]; ok {
-						if i, ok := mv.Interface().(protoreflect.Message); ok && len(mi) > 0 {
-							mi.Prune(i.Interface())
-						} else {
-							xmap.Clear(mk)
-						}
+					mi, ok := m[mk.String()]
+					if !ok {
+						return true
 					}
+					if len(mi) == 0 {
+						xmap.Clear(mk)
+						return true
+					}
+					if fd.MapValue().Kind() != protoreflect.MessageKind {
+						panicFor(fd.MapValue())
+					}
+					mi.Prune(mv.Message().Interface())
 
 					return true
 				})
+			} else if fd.Kind() != protoreflect.MessageKind {
+				panicFor(fd)
 			} else if fd.IsList() {
 				list := rft.Get(fd).List()
 				for i := 0; i < list.Len(); i++ {
 					m.Prune(list.Get(i).Message().Interface())
 				}
-			} else if fd.Kind() == protoreflect.MessageKind {
+			} else {
 				m.Prune(rft.Get(fd).Message().Interface())
 			}
 		}
 		return true
 	})
+}
+
+// panicFor panics for a path that continues below fd, which is not a
+// message field and so has no fields to select.
+func panicFor(fd protoreflect.FieldDescriptor) {
+	panic(fmt.Sprintf("fmutils: invalid path: %s is not a message field and cannot have a sub-path", fd.FullName()))
 }
 
 // Overwrite overwrites all the fields listed in paths in the dest msg using values from src msg.
