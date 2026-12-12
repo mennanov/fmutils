@@ -785,6 +785,76 @@ func TestPrune(t *testing.T) {
 	}
 }
 
+// recoverPanic runs f and returns the value it panicked with, or nil.
+func recoverPanic(f func()) (v any) {
+	defer func() { v = recover() }()
+	f()
+	return nil
+}
+
+// subPathBelowNonMessageTests returns paths that continue below a set field
+// that is not a message, with fresh messages on every call.
+func subPathBelowNonMessageTests() []struct {
+	name  string
+	path  string
+	msg   proto.Message
+	field string
+} {
+	return []struct {
+		name  string
+		path  string
+		msg   proto.Message
+		field string
+	}{
+		{
+			name:  "repeated scalar",
+			path:  "login_timestamps.value",
+			msg:   &testproto.Profile{LoginTimestamps: []int64{1, 2}},
+			field: "testproto.Profile.login_timestamps",
+		},
+		{
+			name:  "singular scalar",
+			path:  "user.user_id.value",
+			msg:   &testproto.Profile{User: &testproto.User{UserId: 1}},
+			field: "testproto.User.user_id",
+		},
+		{
+			name: "map with scalar values",
+			path: "attributes.a.tags.t.value",
+			msg: &testproto.Profile{
+				Attributes: map[string]*testproto.Attribute{
+					"a": {Tags: map[string]string{"t": "x"}},
+				},
+			},
+			field: "testproto.Attribute.TagsEntry.value",
+		},
+	}
+}
+
+func TestFilterPanicsOnSubPathBelowNonMessage(t *testing.T) {
+	for _, tt := range subPathBelowNonMessageTests() {
+		t.Run(tt.name, func(t *testing.T) {
+			want := "fmutils: invalid path: " + tt.field + " is not a message field and cannot have a sub-path"
+			got := recoverPanic(func() { Filter(tt.msg, []string{tt.path}) })
+			if got != want {
+				t.Errorf("panic %v, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestPrunePanicsOnSubPathBelowNonMessage(t *testing.T) {
+	for _, tt := range subPathBelowNonMessageTests() {
+		t.Run(tt.name, func(t *testing.T) {
+			want := "fmutils: invalid path: " + tt.field + " is not a message field and cannot have a sub-path"
+			got := recoverPanic(func() { Prune(tt.msg, []string{tt.path}) })
+			if got != want {
+				t.Errorf("panic %v, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestOverwrite(t *testing.T) {
 	tests := []struct {
 		name  string
